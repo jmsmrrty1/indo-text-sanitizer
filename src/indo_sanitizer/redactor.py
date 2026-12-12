@@ -177,7 +177,7 @@ class Redactor:
         if enabled_entities is None:
             self.enabled_entities = set(EntityType)
         else:
-            if isinstance(enabled_entities, (str, bytes)):
+            if isinstance(enabled_entities, str | bytes):
                 raise TypeError(
                     "enabled_entities must be an iterable of EntityType, not str/bytes."
                 )
@@ -428,7 +428,7 @@ class Redactor:
 
         if mode == RedactionMode.HASH:
             assert self._hmac_key is not None
-            payload = f"{span.entity_type.value}:{canonical}".encode("utf-8")
+            payload = f"{span.entity_type.value}:{canonical}".encode()
             digest = hmac.new(self._hmac_key, payload, hashlib.sha256).hexdigest()[:32]
             return f"<{span.entity_type.value}:{digest}>"
 
