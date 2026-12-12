@@ -1,15 +1,15 @@
 # indo-text-sanitizer
 
-**Offline-first Indonesian PII Redactor & Informal Text Normalizer** — zero external runtime dependencies, built for **UU PDP (UU No. 27 Tahun 2022)** compliance and LLM privacy pipelines.
+**Offline-first deterministic Indonesian PII pre-filter & informal text normalizer** — zero external runtime dependencies, built in pure Python standard library.
+
+> **Scope & Limitations (Important):** `indo-text-sanitizer` is a **first-layer deterministic pre-filter**, **not** a standalone guarantee of UU PDP compliance or zero-leak LLM gating. Unlabeled free-form person names, unstructured street addresses, and domain-specific IDs without explicit labels still require an ML/NER model and/or human review.
 
 ## Problem Statement
 
-Organizations, researchers, and SMEs in Indonesia frequently process unstructured Indonesian text (customer support chats, survey responses, campus feedback) or send prompts to external LLMs. Two practical gaps exist in mainstream NLP tooling:
+Organizations, researchers, and SMEs in Indonesia frequently clean unstructured Indonesian text (customer support chats, survey responses, campus feedback) before analytics or LLM prototyping. Two practical gaps exist in mainstream NLP tooling:
 
-1. **Western-centric PII Detectors:** Tools like Microsoft Presidio target US/EU formats (SSN, US phone numbers) and miss or misclassify Indonesian identifiers such as **NIK KTP**, **NPWP**, **+62/08xx phone numbers**, and **Indonesian license plates**.
-2. **Noisy Informal Indonesian Text:** Real Indonesian chat data is packed with slang/abbreviations (`yg`, `bgt`, `gpp`, `otw`), expressive elongation (`bangeeeet`), and number reduplication (`jalan2`, `teman2nya`) that break downstream NLP or LLM prompts.
-
-`indo-text-sanitizer` solves both in a single deterministic, reversible, offline pipeline.
+1. **Western-centric PII Detectors:** Tools like Microsoft Presidio target US/EU formats (SSN, US phone numbers) and miss Indonesian identifiers such as **NIK KTP**, **KK**, **NPWP**, **BPJS**, **+62/08xx/landline numbers**, and **Indonesian license plates**.
+2. **Noisy Informal Indonesian Text:** Real Indonesian chat data contains slang/abbreviations (`yg`, `bgt`, `gpp`, `otw`), expressive elongation (`bangeeeet`), and number reduplication (`jalan2`, `teman2nya`) while needing formatting, indentation, and abbreviations like `Dr.` or `km` preserved.
 
 ## Architecture
 
@@ -17,31 +17,35 @@ Organizations, researchers, and SMEs in Indonesia frequently process unstructure
 Raw Text
   │
   ▼
-[1. Redactor] ──► Domain Validators (NIK birth-date/gender +40, Luhn, Context)
-  │                └──► Overlap Interval Resolver (priority & longest-match)
+[1. Zero-Width Stripper] ──► Removes invisible chars while keeping exact original index map
+  │
   ▼
-[2. Normalizer] ─► Splits around <NIK_1> / <PHONE_1> placeholders
-  │                ├──► Elongation collapsing (preserves maaf/saat/taat)
-  │                ├──► Number reduplication (jalan2 -> jalan-jalan)
-  │                └──► Curated slang dictionary (src/indo_sanitizer/data/slang_id.json)
+[2. Deterministic Redactor] ─► Official NIK province/date/+40, Luhn, NPWP, Phone, Plate,
+  │                             and context-labeled KK / Bank Account / BPJS / SIM / Passport / Person / Address
+  │                             └──► O(n log n) coordinate-compressed segment tree overlap resolver
   ▼
-Sanitized Text + Reversible Mapping (can be restored after LLM response!)
+[3. Placeholder-Aware Normalizer]
+  │                             ├──► Preserves <ENTITY_N>, indentation, tabs, ALL CAPS
+  │                             ├──► Elongation collapsing (preserves maaf/saat/taat)
+  │                             └──► Number reduplication & curated slang (slang_id.json)
+  ▼
+Sanitized Text + Restorable Flat Mapping (0600 permissions)
 ```
 
 ## Key Features
 
-- **Zero Runtime Dependencies:** Pure Python 3.10+ standard library — safe for air-gapped or privacy-sensitive environments.
-- **Domain-Validated Indonesian PII Detection:**
-  - `NIK`: Validates 16-digit structure including province/regency codes, calendar birth date (`DDMMYY`), and the `+40` female birth-date offset.
-  - `BANK_CARD`: Validates 13–19 digit card numbers with the **Luhn checksum**.
-  - `NPWP`, `PHONE` (`08xx`, `+62`, `(021)`), `EMAIL`, and `PLATE` (`B 1234 ABC`).
-- **Four Redaction Modes:** `placeholder` (reversible), `mask`, `hash` (salted SHA-256), and `tag`.
-- **Placeholder-Aware Normalizer:** Cleans Indonesian slang without ever corrupting `<NIK_1>` or `<PHONE_1>` tokens.
-- **CLI & Python API:** Works directly on inline text, `.txt` files, and `.csv` columns.
+- **Zero Runtime Dependencies:** Pure Python 3.10+ standard library.
+- **Indonesian Format Coverage:**
+  - `NIK`: Supports contiguous (`3273011508990001`) and separated (`3273 0115 0899 0001`, `-`, `.`) 16-digit NIKs, validates official 38 Kemendagri province codes, calendar birth dates (`DDMMYY`, `+40` female encoding), non-zero sequence, and rejects 17-digit numbers.
+  - `PHONE`: Mobile (`08xx`, `+62 (812)...`) and Indonesian landline area codes (`021`, `0274`, `0341`, etc.) with canonical deduplication (`0812...` and `+62 812...` share the same placeholder).
+  - `BANK_CARD`: Luhn-validated 13–19 digit card numbers.
+  - `NPWP` (15-digit & 16-digit), `EMAIL`, `PLATE` (uppercase/lowercase, spaced, dot-separated, spaceless), plus context-labeled `KK`, `BANK_ACCOUNT`, `BPJS`, `SIM`, `PASSPORT`, `PERSON` (`Nama ...`), and `ADDRESS` (`Jl. ...`, `Alamat: ...`).
+- **Fail-Closed Cryptographic Hashing:** `RedactionMode.HASH` uses **keyed HMAC-SHA256** (128-bit digest) and raises `ValueError` if no secret key (>= 16 bytes) is provided (`hmac_key` in Python API, `INDO_SANITIZER_HMAC_KEY` env var in CLI—no secret CLI flags).
+- **Safe CLI & CSV Support:** Supports `--input -` (`stdin`), sanitizes all CSV columns by default (`--columns` optional), prevents CSV formula injection, writes restorable flat mappings with `0600` permissions, and refuses silent overwrites without `--force`.
 
 ## Quick Start
 
-### Installation (Editable / Local)
+### Installation
 
 ```bash
 pip install -e .
@@ -50,7 +54,7 @@ pip install -e .
 ### Python API
 
 ```python
-from indo_sanitizer import RedactionMode, Sanitizer
+from indo_sanitizer import RedactionMode, Redactor, Sanitizer
 
 sanitizer = Sanitizer()
 raw = "Mhn bantuannya min, sy blm dpt verifikasi. NIK sy 3273015508990001 & no 081234567890"
@@ -59,24 +63,29 @@ result = sanitizer.sanitize(raw, mode=RedactionMode.PLACEHOLDER)
 print(result.text)
 # -> Mohon bantuannya min, saya belum dapat verifikasi. NIK saya <NIK_1> & no <PHONE_1>
 
-# Send `result.text` safely to an LLM, then restore original values locally:
 llm_reply = "Data <NIK_1> dan <PHONE_1> sudah kami proses."
 print(sanitizer.restore(llm_reply, result.mapping))
 # -> Data 3273015508990001 dan 081234567890 sudah kami proses.
+
+# Keyed HMAC-SHA256 hashing (fail-closed if hmac_key is omitted or < 16 bytes):
+hashed = Redactor(hmac_key="replace-with-32-byte-secret-key!").redact(raw, mode=RedactionMode.HASH)
 ```
 
 ### CLI Usage
 
 ```bash
-# Sanitize inline text
-indo-sanitize sanitize --text "Yg daftar NIK 3273015508990001" --mapping-out map.json
+# Read from stdin (avoids exposing PII in shell history / process args)
+echo "Yg daftar NIK 3273015508990001" | indo-sanitize sanitize --input - --mapping-out map.json
 
-# Sanitize a specific column in a CSV file
-indo-sanitize sanitize --input chats.csv --column pesan --output clean.csv --mapping-out map.json
+# Keyed hash mode via environment variable (minimum 16 bytes)
+INDO_SANITIZER_HMAC_KEY="replace-with-32-byte-secret-key!" indo-sanitize sanitize --input chats.txt --mode hash
 
-# Restore placeholders
-indo-sanitize restore --text "Data <NIK_1> valid" --mapping map.json
+# Sanitize all columns in a CSV and restore later
+indo-sanitize sanitize --input chats.csv --output clean.csv --mapping-out map.json
+indo-sanitize restore --input clean.csv --mapping map.json --output restored.csv
 ```
+
+> **Security Note:** Never commit `map*.json` files to version control (already listed in `.gitignore`). `SanitizeResult` and `Span` implement redacted `__repr__` outputs so accidental logging does not print raw PII.
 
 ## Development & Testing
 
@@ -84,25 +93,14 @@ indo-sanitize restore --text "Data <NIK_1> valid" --mapping map.json
 # Run unit tests (no extra dependencies required)
 PYTHONPATH=src python -m unittest discover -s tests -v
 
-# Or with pytest (after `pip install -e ".[dev]"`)
+# Or with pytest & ruff (after `pip install -e ".[dev]"`)
+ruff check src tests benchmarks
 pytest -v
 
-# Run synthetic benchmark
+# Run synthetic regression benchmark (includes F1 & throughput assertions)
 python benchmarks/run_benchmark.py
 ```
 
 ## Synthetic Benchmark
 
-Measured on the synthetic Indonesian dataset in `benchmarks/run_benchmark.py` (7 sample messages, 9 ground-truth PII entities + negative slang-only and 16-digit tracking-number cases, 1,000 rounds):
-
-- **Precision / Recall / F1:** `1.00 / 1.00 / 1.00` (synthetic starter suite)
-- **Throughput:** ~7,600 docs/sec (~0.13 ms/doc)
-
-> **Note:** Benchmark figures reflect the synthetic starter dataset and are meant as a regression baseline, not a claim over all real-world noisy text.
-
-## Roadmap
-
-- [ ] Expand `slang_id.json` with regional informal variants (Javanese/Sundanese-influenced Indonesian chat terms)
-- [ ] Add Indonesian bank account number heuristics paired with bank-name context (`BCA`, `BRI`, `Mandiri`, `BNI`)
-- [ ] Add optional NER fallback adapter for person names (`PERSON`) and street addresses (`ADDRESS`)
-- [ ] Publish package to PyPI
+`benchmarks/run_benchmark.py` serves as a **regression baseline** on synthetic Indonesian messages (including separated NIKs, zero-width evasion, lowercase/spaceless plates, regional landlines, labeled entities, and negative non-PII cases). Synthetic F1 reflects only those test patterns, not real-world unlabeled recall.

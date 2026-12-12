@@ -20,6 +20,11 @@ env/
 .coverage
 htmlcov/
 
+# Sensitive PII placeholder mappings generated during local CLI runs
+map.json
+map*.json
+*.mapping.json
+
 # OS & editor files
 .DS_Store
 Thumbs.db

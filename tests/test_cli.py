@@ -3,16 +3,18 @@
 import csv
 import io
 import json
+import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 from indo_sanitizer.cli import main
 
 
 class TestCLI(unittest.TestCase):
-    def test_cli_inline_sanitize_and_restore(self) -> None:
+    def test_cli_inline_and_stdin_sanitize_and_restore(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             mapping_path = Path(tmp) / "map.json"
             buf = io.StringIO()
@@ -29,7 +31,14 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(rc, 0)
             sanitized_text = buf.getvalue().strip()
             self.assertEqual(sanitized_text, "Yang daftar NIK <NIK_1>")
-            self.assertTrue(mapping_path.exists())
+
+            # Test stdin mode ("--input -").
+            stdin_buf = io.StringIO("Yg lain HP 081234567890")
+            out_buf = io.StringIO()
+            with patch("sys.stdin", stdin_buf), redirect_stdout(out_buf):
+                rc_stdin = main(["sanitize", "--input", "-"])
+            self.assertEqual(rc_stdin, 0)
+            self.assertEqual(out_buf.getvalue().strip(), "Yang lain HP <PHONE_1>")
 
             buf_restore = io.StringIO()
             with redirect_stdout(buf_restore):
@@ -45,24 +54,61 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(rc2, 0)
             self.assertEqual(buf_restore.getvalue().strip(), "Yang daftar NIK 3273011508990001")
 
-    def test_cli_csv_sanitize(self) -> None:
+    def test_cli_txt_and_hash_env_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            in_txt = Path(tmp) / "note.txt"
+            out_txt = Path(tmp) / "clean.txt"
+            in_txt.write_text("HP sy 081234567890", encoding="utf-8")
+
+            err_buf = io.StringIO()
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("INDO_SANITIZER_HMAC_KEY", None)
+                with redirect_stderr(err_buf):
+                    rc_fail = main(["sanitize", "--input", str(in_txt), "--mode", "hash"])
+                self.assertEqual(rc_fail, 1)
+                self.assertIn("INDO_SANITIZER_HMAC_KEY", err_buf.getvalue())
+
+            with patch.dict(os.environ, {"INDO_SANITIZER_HMAC_KEY": "x"}):
+                err_short = io.StringIO()
+                with redirect_stderr(err_short):
+                    rc_short = main(["sanitize", "--input", str(in_txt), "--mode", "hash"])
+                self.assertEqual(rc_short, 1)
+                self.assertIn("16 bytes", err_short.getvalue())
+
+            with patch.dict(os.environ, {"INDO_SANITIZER_HMAC_KEY": "my-strong-secret-key-16b"}):
+                rc_ok = main(
+                    [
+                        "sanitize",
+                        "--input",
+                        str(in_txt),
+                        "--mode",
+                        "hash",
+                        "--output",
+                        str(out_txt),
+                    ]
+                )
+                self.assertEqual(rc_ok, 0)
+            self.assertRegex(out_txt.read_text(encoding="utf-8"), r"^HP saya <PHONE:[a-f0-9]{32}>$")
+
+    def test_cli_csv_all_columns_formula_escape_and_restore(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             in_csv = Path(tmp) / "chats.csv"
             out_csv = Path(tmp) / "clean.csv"
+            restored_csv = Path(tmp) / "restored.csv"
             map_json = Path(tmp) / "map.json"
 
-            with in_csv.open("w", encoding="utf-8", newline="") as fh:
-                writer = csv.DictWriter(fh, fieldnames=["id", "pesan"])
-                writer.writeheader()
-                writer.writerow({"id": "1", "pesan": "Yg ini no hp sy 081234567890"})
+            # Semicolon delimiter + UTF-8 BOM + PII in second column + formula injection.
+            in_csv.write_text(
+                "\ufeffpesan;email;rumus;saldo\n"
+                "Yg ini no hp 081234567890;budi@example.com;=2+5+cmd|calc;-50000\n",
+                encoding="utf-8",
+            )
 
             rc = main(
                 [
                     "sanitize",
                     "--input",
                     str(in_csv),
-                    "--column",
-                    "pesan",
                     "--output",
                     str(out_csv),
                     "--mapping-out",
@@ -72,10 +118,76 @@ class TestCLI(unittest.TestCase):
             self.assertEqual(rc, 0)
 
             with out_csv.open("r", encoding="utf-8", newline="") as fh:
-                rows = list(csv.DictReader(fh))
-            self.assertEqual(rows[0]["pesan"], "Yang ini no hp saya <PHONE_1>")
-            saved_map = json.loads(map_json.read_text(encoding="utf-8"))
-            self.assertEqual(saved_map["row_1:<PHONE_1>"], "081234567890")
+                rows = list(csv.DictReader(fh, delimiter=";"))
+            self.assertEqual(rows[0]["pesan"], "Yang ini no hp <PHONE_1>")
+            self.assertEqual(rows[0]["email"], "<EMAIL_1>")
+            self.assertEqual(rows[0]["rumus"], "'=2+5+cmd|calc")
+            self.assertEqual(rows[0]["saldo"], "-50000")
+
+            # Mapping must be directly restorable via `indo-sanitize restore`.
+            rc_res = main(
+                [
+                    "restore",
+                    "--input",
+                    str(out_csv),
+                    "--mapping",
+                    str(map_json),
+                    "--output",
+                    str(restored_csv),
+                ]
+            )
+            self.assertEqual(rc_res, 0)
+            with restored_csv.open("r", encoding="utf-8", newline="") as fh:
+                restored_rows = list(csv.DictReader(fh, delimiter=";"))
+            self.assertEqual(restored_rows[0]["pesan"], "Yang ini no hp 081234567890")
+            self.assertEqual(restored_rows[0]["email"], "budi@example.com")
+
+            flat_map = json.loads(map_json.read_text(encoding="utf-8"))
+            self.assertEqual(
+                flat_map,
+                {"<PHONE_1>": "081234567890", "<EMAIL_1>": "budi@example.com"},
+            )
+
+    def test_cli_error_handling_no_tracebacks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_enc = Path(tmp) / "latin1.txt"
+            bad_enc.write_bytes(b"\xff\xfe\xfa")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                rc = main(["sanitize", "--input", str(bad_enc)])
+            self.assertEqual(rc, 1)
+
+            # Non-placeholder mapping-out rejected.
+            txt = Path(tmp) / "ok.txt"
+            txt.write_text("halo", encoding="utf-8")
+            with redirect_stderr(err):
+                rc2 = main(
+                    [
+                        "sanitize",
+                        "--input",
+                        str(txt),
+                        "--mode",
+                        "tag",
+                        "--mapping-out",
+                        str(Path(tmp) / "m.json"),
+                    ]
+                )
+            self.assertEqual(rc2, 1)
+
+            # Corrupt mapping JSON rejected cleanly.
+            bad_map = Path(tmp) / "bad.json"
+            bad_map.write_text("[1, 2, 3]", encoding="utf-8")
+            with redirect_stderr(err):
+                rc3 = main(["restore", "--text", "<NIK_1>", "--mapping", str(bad_map)])
+            self.assertEqual(rc3, 1)
+
+            # Overwrite protection unless --force is passed.
+            out_existing = Path(tmp) / "existing.txt"
+            out_existing.write_text("keep", encoding="utf-8")
+            with redirect_stderr(err):
+                rc4 = main(["sanitize", "--text", "halo", "--output", str(out_existing)])
+            self.assertEqual(rc4, 1)
+            self.assertEqual(out_existing.read_text(encoding="utf-8"), "keep")
 
 
 if __name__ == "__main__":

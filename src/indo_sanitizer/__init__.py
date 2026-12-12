@@ -1,4 +1,4 @@
-"""indo-text-sanitizer: Offline Indonesian PII redactor and informal text normalizer."""
+"""indo-text-sanitizer: Offline Indonesian PII pre-filter and informal text normalizer."""
 
 from .normalizer import IndonesianNormalizer
 from .redactor import Redactor
@@ -15,4 +15,4 @@ __all__ = [
     "Sanitizer",
     "Span",
 ]
-__version__ = "0.1.0"
+__version__ = "0.2.0"
