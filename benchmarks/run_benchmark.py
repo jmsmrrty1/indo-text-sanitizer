@@ -77,7 +77,15 @@ def build_synthetic_dataset() -> list[Sample]:
             ],
         ),
         Sample(
-            "Dr. Budi lari 5 km, resi ORD08123456789, plat palsu OK 123 GO, A 1 B.",
+            "Alamat: Jl. Merdeka No. 10, RT 01/RW 02, Jakarta Selatan, HP 081234567890",
+            [
+                (EntityType.ADDRESS, "Jl. Merdeka No. 10, RT 01/RW 02, Jakarta Selatan"),
+                (EntityType.PHONE, "081234567890"),
+            ],
+        ),
+        Sample(
+            "Dr. Budi lari 5 km, resi ORD08123456789, plat palsu OK 123 GO, A 1 B. "
+            "Saya tidak punya NPWP. Nomor resi 123456789012345.",
             [],
         ),
     ]

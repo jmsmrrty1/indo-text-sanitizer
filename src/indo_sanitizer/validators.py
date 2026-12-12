@@ -40,6 +40,8 @@ VALID_PLATE_PREFIXES = frozenset(
 )
 
 _EMAIL_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
+_CLAUSE_BOUNDARY_RE = re.compile(r"(?:;+|\.\s+(?=[A-Z0-9]))")
+_PHONE_EXT_RE = re.compile(r"(?:\s*(?:ext\.?|x)\s*\d{1,5}|-\d{1,5})$", re.IGNORECASE)
 
 
 def is_ascii_digits(value: str) -> bool:
@@ -192,9 +194,17 @@ def is_valid_email(value: str) -> bool:
 
 def is_valid_phone(value: str) -> bool:
     """Validate Indonesian mobile (08[1-9]...) or landline (0[2-7,9]...) numbers."""
-    if not value or not all(ch in _ASCII_DIGITS or ch in "+() -." for ch in value):
+    if not value:
         return False
-    digits = digits_only(value)
+    # Allow optional trailing extension (e.g. -1234 or ext 123) when base exceeds max length.
+    base_value = value
+    ext_stripped = _PHONE_EXT_RE.sub("", value)
+    if ext_stripped != value and len(digits_only(value)) > 13:
+        base_value = ext_stripped
+
+    if not all(ch in _ASCII_DIGITS or ch in "+() -." for ch in base_value):
+        return False
+    digits = digits_only(base_value)
     if digits.startswith("62"):
         national = "0" + digits[2:]
     elif digits.startswith("0"):
@@ -204,10 +214,10 @@ def is_valid_phone(value: str) -> bool:
 
     if national.startswith("08"):
         # Indonesian mobile prefixes are 081..089, 10 to 13 national digits.
-        return len(national) >= 10 and len(national) <= 13 and national[2] != "0"
+        return 10 <= len(national) <= 13 and national[2] != "0"
 
     # Indonesian landline area codes start with 02..07 or 09 (never 00/01/08).
-    if len(national) >= 9 and len(national) <= 12 and national[1] in "2345679":
+    if 9 <= len(national) <= 12 and national[1] in "2345679":
         return True
     return False
 
@@ -244,17 +254,18 @@ def has_context_keyword(
     after_window: int = 24,
     *,
     same_clause: bool = False,
+    split_commas: bool = False,
 ) -> bool:
     """Check whether any context keyword appears near `[start, end)`."""
-    before = text[max(0, start - before_window) : start].lower()
-    after = text[end : min(len(text), end + after_window)].lower()
+    before = text[max(0, start - before_window) : start]
+    after = text[end : min(len(text), end + after_window)]
     if same_clause:
-        for sep in (",", ";", ".", "\n", "\r"):
-            if sep in before:
-                before = before.rsplit(sep, 1)[-1]
-            if sep in after:
-                after = after.split(sep, 1)[0]
-    snippet = f"{before} {after}"
+        before = _CLAUSE_BOUNDARY_RE.split(before)[-1]
+        after = _CLAUSE_BOUNDARY_RE.split(after)[0]
+    if split_commas:
+        before = before.rsplit(",", 1)[-1]
+        after = after.split(",", 1)[0]
+    snippet = f"{before} {after}".lower()
     for kw in keywords:
         # Allow Indonesian possessive suffixes such as "npwpnya" or "ktp-nya".
         if re.search(rf"\b{re.escape(kw)}(?:-?(?:nya|ku|mu))?\b", snippet):

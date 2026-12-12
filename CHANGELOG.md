@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.2.1] - 2026-12-13
+
+### Fixed
+- **Multi-segment Indonesian Addresses:** `_ADDRESS_PREFIX_RE` and `_ADDRESS_LABELED_RE` now capture comma-separated address continuations (`RT/RW`, `Kel.`, `Kec.`, `Kota`, `Kab.`, `Provinsi`, postal codes, and labeled lowercase city segments) without trailing instruction phrases or leaking RT/RW and city names.
+- **Same-Clause Context Isolation:** `has_context_keyword` now splits clauses only on `;` and sentence-ending `. ` followed by uppercase/digits (preserving commas and `NPWP:\n...` multiline forms), and `same_clause=True` is enforced across all context-gated detectors (`NIK`, `KK`, `NPWP`, `BANK_CARD`, `BANK_ACCOUNT`, `BPJS`, `SIM`, `PASSPORT`, `PLATE`).
+- **Atomic `0600` Mapping Creation & Symlink Rejection:** `_write_secure_json` now creates mapping files directly with `os.open(..., 0o600)`, uses `O_NOFOLLOW` where supported, and applies `os.fchmod(..., 0o600)` before writing on `--force` overwrites.
+- **CLI & CSV Hardening:** Added preflight validation for single-char `--delimiter`, directory inputs, and missing parent directories for `--output`/`--mapping-out` (preventing partial stdout output), plus an `(OSError, csv.Error)` boundary in `main()`.
+- **CSV Duplicate Header & Formula Injection Fixes:** Explicitly rejects duplicate CSV header columns, applies formula injection escaping (`=`, `+`, `-`, `@`, `\t`, `\r` after leading spaces/tabs) across **all** output columns, and improves delimiter auto-detection via `csv.Sniffer`.
+- **Residual Detection Gaps:** Added context-gated 17-digit `NIK` typo catching (`NIK`/`KTP` on same clause), case-insensitive `PASSPORT` matching, and trailing extension support on Indonesian phone numbers (`0812-3456-7890-1234`).
+- **Reproducible CI:** Pinned exact `pytest==8.4.2`, `ruff==0.9.10`, and `pip==26.3.1` versions and added `.github/dependabot.yml`.
+
 ## [0.2.0] - 2026-12-13
 
 ### Breaking Changes

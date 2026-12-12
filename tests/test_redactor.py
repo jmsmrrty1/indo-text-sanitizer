@@ -177,6 +177,70 @@ class TestRedactor(unittest.TestCase):
         self.assertEqual(len(resolved), 6000)
         self.assertLess(elapsed, 0.5)
 
+    def test_multi_segment_comma_addresses(self) -> None:
+        cases = [
+            (
+                "Alamat: Jl. Merdeka No. 10, RT 01/RW 02, Jakarta Selatan, HP 081234567890",
+                [
+                    (EntityType.ADDRESS, "Jl. Merdeka No. 10, RT 01/RW 02, Jakarta Selatan"),
+                    (EntityType.PHONE, "081234567890"),
+                ],
+            ),
+            (
+                "Jl. Sudirman Kav. 21, Jakarta Pusat 10220, email budi@example.com",
+                [
+                    (EntityType.ADDRESS, "Jl. Sudirman Kav. 21, Jakarta Pusat 10220"),
+                    (EntityType.EMAIL, "budi@example.com"),
+                ],
+            ),
+            (
+                "Alamat: jalan melati 5, jakarta selatan",
+                [(EntityType.ADDRESS, "jalan melati 5, jakarta selatan")],
+            ),
+            (
+                "Alamat: jalan melati 5, tolong segera diproses",
+                [(EntityType.ADDRESS, "jalan melati 5")],
+            ),
+            ("Saya di jalan pulang, nanti kabari", []),
+            ("Besok jalan jalan ke taman, ya", []),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                got = [(s.entity_type, s.text) for s in self.redactor.detect(text)]
+                self.assertEqual(got, expected)
+
+    def test_same_clause_context_isolation(self) -> None:
+        cases = [
+            ("Saya tidak punya NPWP. Nomor resi 123456789012345", []),
+            ("Nomor resi 123456789012345. Ini bukan NPWP", []),
+            ("NPWP, 123456789012345", [(EntityType.NPWP, "123456789012345")]),
+            ("NPWP:\n123456789012345", [(EntityType.NPWP, "123456789012345")]),
+            ("No. KK 3273011508990001", [(EntityType.KK, "3273011508990001")]),
+            ("rek BCA, 1234567890", [(EntityType.BANK_ACCOUNT, "1234567890")]),
+            ("123456789012345 adalah NPWP saya", [(EntityType.NPWP, "123456789012345")]),
+            ("npwpnya 123456789012345", [(EntityType.NPWP, "123456789012345")]),
+            ("Saya tidak punya rekening. Nomor resi 1234567890", []),
+        ]
+        for text, expected in cases:
+            with self.subTest(text=text):
+                got = [(s.entity_type, s.text) for s in self.redactor.detect(text)]
+                self.assertEqual(got, expected)
+
+    def test_residual_nik17_passport_lowercase_and_phone_extension(self) -> None:
+        self.assertEqual(
+            [(s.entity_type, s.text) for s in self.redactor.detect("NIK 32730115089900019")],
+            [(EntityType.NIK, "32730115089900019")],
+        )
+        self.assertEqual(self.redactor.detect("Nomor resi 32730115089900019"), [])
+        self.assertEqual(
+            [(s.entity_type, s.text) for s in self.redactor.detect("paspor x123456")],
+            [(EntityType.PASSPORT, "x123456")],
+        )
+        self.assertEqual(
+            [(s.entity_type, s.text) for s in self.redactor.detect("HP 0812-3456-7890-1234")],
+            [(EntityType.PHONE, "0812-3456-7890-1234")],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
