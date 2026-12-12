@@ -68,7 +68,14 @@ class TestCLI(unittest.TestCase):
                 self.assertEqual(rc_fail, 1)
                 self.assertIn("INDO_SANITIZER_HMAC_KEY", err_buf.getvalue())
 
-            with patch.dict(os.environ, {"INDO_SANITIZER_HMAC_KEY": "my-secret"}):
+            with patch.dict(os.environ, {"INDO_SANITIZER_HMAC_KEY": "x"}):
+                err_short = io.StringIO()
+                with redirect_stderr(err_short):
+                    rc_short = main(["sanitize", "--input", str(in_txt), "--mode", "hash"])
+                self.assertEqual(rc_short, 1)
+                self.assertIn("16 bytes", err_short.getvalue())
+
+            with patch.dict(os.environ, {"INDO_SANITIZER_HMAC_KEY": "my-strong-secret-key-16b"}):
                 rc_ok = main(
                     [
                         "sanitize",

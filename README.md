@@ -22,7 +22,7 @@ Raw Text
   ▼
 [2. Deterministic Redactor] ─► Official NIK province/date/+40, Luhn, NPWP, Phone, Plate,
   │                             and context-labeled KK / Bank Account / BPJS / SIM / Passport / Person / Address
-  │                             └──► O(n log n) coordinate-compressed DSU overlap resolver
+  │                             └──► O(n log n) coordinate-compressed segment tree overlap resolver
   ▼
 [3. Placeholder-Aware Normalizer]
   │                             ├──► Preserves <ENTITY_N>, indentation, tabs, ALL CAPS
@@ -40,7 +40,7 @@ Sanitized Text + Restorable Flat Mapping (0600 permissions)
   - `PHONE`: Mobile (`08xx`, `+62 (812)...`) and Indonesian landline area codes (`021`, `0274`, `0341`, etc.) with canonical deduplication (`0812...` and `+62 812...` share the same placeholder).
   - `BANK_CARD`: Luhn-validated 13–19 digit card numbers.
   - `NPWP` (15-digit & 16-digit), `EMAIL`, `PLATE` (uppercase/lowercase, spaced, dot-separated, spaceless), plus context-labeled `KK`, `BANK_ACCOUNT`, `BPJS`, `SIM`, `PASSPORT`, `PERSON` (`Nama ...`), and `ADDRESS` (`Jl. ...`, `Alamat: ...`).
-- **Fail-Closed Cryptographic Hashing:** `RedactionMode.HASH` uses **keyed HMAC-SHA256** (128-bit digest) and raises `ValueError` if no secret key is provided (`hmac_key` in Python API, `INDO_SANITIZER_HMAC_KEY` env var in CLI—no secret CLI flags).
+- **Fail-Closed Cryptographic Hashing:** `RedactionMode.HASH` uses **keyed HMAC-SHA256** (128-bit digest) and raises `ValueError` if no secret key (>= 16 bytes) is provided (`hmac_key` in Python API, `INDO_SANITIZER_HMAC_KEY` env var in CLI—no secret CLI flags).
 - **Safe CLI & CSV Support:** Supports `--input -` (`stdin`), sanitizes all CSV columns by default (`--columns` optional), prevents CSV formula injection, writes restorable flat mappings with `0600` permissions, and refuses silent overwrites without `--force`.
 
 ## Quick Start
@@ -67,8 +67,8 @@ llm_reply = "Data <NIK_1> dan <PHONE_1> sudah kami proses."
 print(sanitizer.restore(llm_reply, result.mapping))
 # -> Data 3273015508990001 dan 081234567890 sudah kami proses.
 
-# Keyed HMAC-SHA256 hashing (fail-closed if hmac_key is omitted):
-hashed = Redactor(hmac_key="your-strong-secret-key").redact(raw, mode=RedactionMode.HASH)
+# Keyed HMAC-SHA256 hashing (fail-closed if hmac_key is omitted or < 16 bytes):
+hashed = Redactor(hmac_key="replace-with-32-byte-secret-key!").redact(raw, mode=RedactionMode.HASH)
 ```
 
 ### CLI Usage
@@ -77,8 +77,8 @@ hashed = Redactor(hmac_key="your-strong-secret-key").redact(raw, mode=RedactionM
 # Read from stdin (avoids exposing PII in shell history / process args)
 echo "Yg daftar NIK 3273015508990001" | indo-sanitize sanitize --input - --mapping-out map.json
 
-# Keyed hash mode via environment variable
-INDO_SANITIZER_HMAC_KEY="secret-key" indo-sanitize sanitize --input chats.txt --mode hash
+# Keyed hash mode via environment variable (minimum 16 bytes)
+INDO_SANITIZER_HMAC_KEY="replace-with-32-byte-secret-key!" indo-sanitize sanitize --input chats.txt --mode hash
 
 # Sanitize all columns in a CSV and restore later
 indo-sanitize sanitize --input chats.csv --output clean.csv --mapping-out map.json

@@ -178,7 +178,10 @@ def _handle_sanitize(args: argparse.Namespace) -> int:
                 f"Mode 'hash' requires {_ENV_HMAC_KEY} to be set in the environment."
             )
 
-    sanitizer = Sanitizer(redactor=Redactor(hmac_key=hmac_key))
+    try:
+        sanitizer = Sanitizer(redactor=Redactor(hmac_key=hmac_key))
+    except ValueError as exc:
+        return _err(str(exc))
 
     if args.text is not None:
         result = sanitizer.sanitize(args.text, redact=redact, normalize=normalize, mode=mode)

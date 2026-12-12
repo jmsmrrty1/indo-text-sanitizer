@@ -146,7 +146,7 @@ def evaluate() -> None:
 
     # Regression thresholds enforced in CI.
     assert overall_f1 >= 0.95, f"Synthetic regression F1 dropped below threshold: {overall_f1:.3f}"
-    assert docs_per_sec >= 500, f"Throughput dropped below threshold: {docs_per_sec:.1f} docs/sec"
+    assert docs_per_sec >= 1000, f"Throughput dropped below threshold: {docs_per_sec:.1f} docs/sec"
 
 
 if __name__ == "__main__":

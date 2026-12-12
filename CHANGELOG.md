@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [0.2.0] - 2026-12-13
 
 ### Breaking Changes
-- **Keyed HMAC-SHA256 for `RedactionMode.HASH`:** Removed unsalted/truncated 32-bit SHA-256 hashing. `RedactionMode.HASH` is now fail-closed and raises `ValueError` unless an explicit non-empty `hmac_key` is provided to `Redactor` (or `INDO_SANITIZER_HMAC_KEY` is set in the environment for CLI). Digests are 128-bit (32 hex characters). Removed `hash_salt` parameter from `Redactor`.
+- **Keyed HMAC-SHA256 for `RedactionMode.HASH`:** Removed unsalted/truncated 32-bit SHA-256 hashing. `RedactionMode.HASH` is now fail-closed and raises `ValueError` unless an explicit `hmac_key` (>= 16 bytes) is provided to `Redactor` (or `INDO_SANITIZER_HMAC_KEY` is set in the environment for CLI). Digests are 128-bit (32 hex characters). Removed `hash_salt` parameter from `Redactor`.
 - **Strict API Input Validation:** `Redactor` and `Sanitizer` now raise `TypeError` or `ValueError` for invalid `mode`, non-string inputs, or passing a raw string to `enabled_entities` instead of failing silently.
 - **CSV CLI Behavior & Mapping Format:** `indo-sanitize sanitize` on CSV files now sanitizes **all columns by default** (use `--columns col1,col2` to restrict), exports flat restorable mappings (`<ENTITY_N> -> original`) instead of `row_N:<TOKEN>`, refuses overwriting existing files without `--force`, and neutralizes CSV formula injection (`=`, `+`, `-`, `@`) by default.
 - **`SanitizeResult.original_text` Default:** Defaults to `None` unless `include_original=True` is passed to `Sanitizer.sanitize()`, reducing raw PII retention in memory.
@@ -16,7 +16,7 @@ All notable changes to this project will be documented in this file.
 - Context-gated detectors for `KK`, `BANK_ACCOUNT`, `BPJS`, `SIM`, `PASSPORT`, and labeled `PERSON` (`Nama ...`, `a.n. ...`) / `ADDRESS` (`Jl. ...`, `Alamat: ...`) patterns.
 - Flexible Indonesian license plate matching (lowercase, spaceless `B1234ABC`, dot-separated) with official regional prefix validation, `+62 (8xx)` phone formats, and full Indonesian landline area code support (`02xx`–`07xx`, `09xx`).
 - Canonical entity deduplication across phone formatting variants (`0812...`, `+62 812...`, `62812...`) and email casing.
-- `O(n log n)` coordinate-compressed DSU overlap resolver replacing the `O(n²)` implementation.
+- `O(n log n)` coordinate-compressed segment tree overlap resolver replacing the `O(n²)` implementation.
 - CLI stdin (`--input -`) support for `sanitize` and `restore`, UTF-8 BOM and semicolon CSV delimiter auto-detection, restrictive `0600` mapping file permissions, and `.gitignore` rules for `map*.json`.
 - Safe `__repr__` on `Span`, `RedactionResult`, and `SanitizeResult` so logs do not print raw PII.
 - Case-insensitive `Redactor.restore()` and pre-existing placeholder collision avoidance.

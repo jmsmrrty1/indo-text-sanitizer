@@ -58,25 +58,31 @@ _PLATE_RE = re.compile(
 
 # Strictly context-labeled Person & Address patterns (explicit pre-filter only).
 _PERSON_STOP = r"(?!(?:Jl|Jalan|Alamat|No|NIK|KTP|NPWP|BPJS|HP|Email|Telp)\b)"
-_PERSON_WORD = rf"{_PERSON_STOP}[A-Z][a-zA-Z'.-]+"
-_PERSON_LABELED_RE = re.compile(
-    r"(?:\bNama(?:\s+Lengkap)?\b|\ba\.?n\.?|\bAtas\s+[Nn]ama\b)\s*:?\s+"
-    rf"({_PERSON_WORD}(?:\s+{_PERSON_WORD}){{0,3}})"
+_PERSON_STOP_CI = (
+    r"(?!(?:jl|jalan|alamat|no|nik|ktp|npwp|bpjs|hp|email|telp|dan|di|ke|dari)\b)"
+)
+_PERSON_CAP_WORD = rf"{_PERSON_STOP}[A-Z][a-zA-Z'.-]+"
+_PERSON_ANY_WORD = rf"{_PERSON_STOP_CI}[A-Za-z][a-zA-Z'.-]+"
+_PERSON_LABEL = r"(?:\bNama(?:\s+(?:Lengkap|saya|aku))?\b|\ba\.?n\.?|\bAtas\s+[Nn]ama\b)"
+_PERSON_COLON_RE = re.compile(
+    rf"{_PERSON_LABEL}\s*:\s*({_PERSON_ANY_WORD}(?:\s+{_PERSON_ANY_WORD}){{0,5}})"
+)
+_PERSON_CAP_RE = re.compile(
+    rf"{_PERSON_LABEL}\s+({_PERSON_CAP_WORD}(?:\s+{_PERSON_CAP_WORD}){{0,5}})"
 )
 _ADDR_TAIL_STOP = (
     r"(?=[,;\r\n]|$|\s+(?:hp|telp|tlp|email|nik|ktp|npwp|bpjs|kk|rek|"
     r"rekening|plat|no\.?\s*(?:hp|telp|rek|nik|ktp|bpjs|kk))\b)"
 )
 _ADDRESS_PREFIX_RE = re.compile(
-    rf"(?:\bJl\.?|\bJalan)\s+[^\r\n,;]+?{_ADDR_TAIL_STOP}",
-    re.IGNORECASE,
+    rf"(?:\b[Jj][Ll]\.?\s+[^\r\n,;]+?|\b[Jj]alan\s+[A-Z][^\r\n,;]*?){_ADDR_TAIL_STOP}"
 )
 _ADDRESS_LABELED_RE = re.compile(
     rf"\bAlamat(?:\s+Lengkap)?\s*:\s*([^\r\n;]+?){_ADDR_TAIL_STOP}",
     re.IGNORECASE,
 )
 
-_EXISTING_PLACEHOLDER_RE = re.compile(r"<([A-Z_]+)_(\d+)>")
+_EXISTING_PLACEHOLDER_RE = re.compile(r"<([A-Za-z_]+)_(\d+)>")
 
 _NIK_CONTEXT = ("nik", "ktp", "ektp", "e-ktp", "identitas")
 _KK_CONTEXT = ("kk", "kartu keluarga", "no kk", "nokk")
@@ -193,12 +199,13 @@ class Redactor:
         if hmac_key is None:
             self._hmac_key: bytes | None = None
         elif isinstance(hmac_key, str):
-            if not hmac_key:
-                raise ValueError("hmac_key must not be empty.")
-            self._hmac_key = hmac_key.encode("utf-8")
+            key_bytes = hmac_key.encode()
+            if len(key_bytes) < 16:
+                raise ValueError("hmac_key must be at least 16 bytes (128 bits).")
+            self._hmac_key = key_bytes
         elif isinstance(hmac_key, bytes):
-            if not hmac_key:
-                raise ValueError("hmac_key must not be empty.")
+            if len(hmac_key) < 16:
+                raise ValueError("hmac_key must be at least 16 bytes (128 bits).")
             self._hmac_key = hmac_key
         else:
             raise TypeError("hmac_key must be bytes, str, or None.")
@@ -387,11 +394,12 @@ class Redactor:
         candidates: list[Span],
     ) -> None:
         if EntityType.PERSON in self.enabled_entities:
-            for m in _PERSON_LABELED_RE.finditer(cleaned):
-                self._add_span(
-                    candidates, orig_text, index_map,
-                    m.start(1), m.end(1), EntityType.PERSON, 80,
-                )
+            for pattern, prio in ((_PERSON_COLON_RE, 82), (_PERSON_CAP_RE, 80)):
+                for m in pattern.finditer(cleaned):
+                    self._add_span(
+                        candidates, orig_text, index_map,
+                        m.start(1), m.end(1), EntityType.PERSON, prio,
+                    )
 
         if EntityType.ADDRESS in self.enabled_entities:
             for m in _ADDRESS_PREFIX_RE.finditer(cleaned):
@@ -465,10 +473,10 @@ class Redactor:
         counters = shared_counters if shared_counters is not None else {}
         canonical_map = shared_canonical_map if shared_canonical_map is not None else {}
 
-        # Avoid colliding with literal <ENTITY_k> tokens already present in raw text.
+        # Avoid colliding with literal <ENTITY_k> tokens (any case) in raw text.
         for existing in _EXISTING_PLACEHOLDER_RE.finditer(text):
-            etype_name, num_str = existing.group(1), existing.group(2)
-            num_val = int(num_str)
+            etype_name = existing.group(1).upper()
+            num_val = int(existing.group(2))
             if num_val > counters.get(etype_name, 0):
                 counters[etype_name] = num_val
 

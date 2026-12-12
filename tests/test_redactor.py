@@ -69,6 +69,30 @@ class TestRedactor(unittest.TestCase):
         self.assertIn("<SIM_1>", res.text)
         self.assertEqual(Redactor.restore(res.text, res.mapping), text)
 
+    def test_person_and_address_edge_cases(self) -> None:
+        # Ordinary chat "jalan" must NOT trigger ADDRESS.
+        self.assertEqual(self.redactor.detect("Saya di jalan pulang, nanti kabari"), [])
+        self.assertEqual(self.redactor.detect("Besok jalan jalan ke taman, ya"), [])
+        self.assertEqual(self.redactor.detect("Nama saya tidak ada di daftar"), [])
+
+        # Capitalized Jalan, Jl., or Alamat: label MUST trigger ADDRESS.
+        for addr_text in (
+            "Rumah di Jalan Merdeka No. 10",
+            "Alamat: jalan melati 5",
+        ):
+            spans = self.redactor.detect(addr_text)
+            self.assertEqual([s.entity_type for s in spans], [EntityType.ADDRESS])
+
+        # Person labels: Nama saya, Nama: lowercase, and 5-word names.
+        for person_text, expected_name in (
+            ("Nama saya Budi Santoso", "Budi Santoso"),
+            ("Nama: budi santoso", "budi santoso"),
+            ("Nama: Raden Mas Aryo Budi Santoso", "Raden Mas Aryo Budi Santoso"),
+        ):
+            spans = self.redactor.detect(person_text)
+            self.assertEqual([s.entity_type for s in spans], [EntityType.PERSON])
+            self.assertEqual(spans[0].text, expected_name)
+
     def test_rejects_false_positives_and_17_digit_nik(self) -> None:
         text = (
             "Resi 9999999999999999, 17 digit 32730115089900019, "
@@ -114,6 +138,10 @@ class TestRedactor(unittest.TestCase):
             self.redactor.redact("hello", mode=None)  # type: ignore[arg-type]
         with self.assertRaises(ValueError):
             Redactor(hmac_key="")
+        with self.assertRaises(ValueError):
+            Redactor(hmac_key="a")
+        with self.assertRaises(ValueError):
+            Redactor(hmac_key=b"short-key-15byt")
 
     def test_placeholder_collision_and_case_insensitive_restore(self) -> None:
         raw = "Literal <NIK_1> sudah ada, lalu NIK asli 3273011508990001."
@@ -122,6 +150,15 @@ class TestRedactor(unittest.TestCase):
         # Simulate LLM lowercasing placeholder.
         lowered_reply = res.text.replace("<NIK_2>", "<nik_2>")
         self.assertEqual(Redactor.restore(lowered_reply, res.mapping), raw)
+
+        # Lowercase literal placeholder in raw text must also prevent collision.
+        raw_lower = "Literal <nik_1> sudah ada, lalu NIK asli 3273011508990001."
+        res_lower = self.redactor.redact(raw_lower, mode=RedactionMode.PLACEHOLDER)
+        self.assertEqual(
+            res_lower.text,
+            "Literal <nik_1> sudah ada, lalu NIK asli <NIK_2>.",
+        )
+        self.assertEqual(Redactor.restore(res_lower.text, res_lower.mapping), raw_lower)
 
     def test_repr_never_leaks_raw_pii(self) -> None:
         secret_nik = "3273015508990001"
