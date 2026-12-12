@@ -4,6 +4,7 @@ import csv
 import io
 import json
 import os
+import stat
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -188,6 +189,129 @@ class TestCLI(unittest.TestCase):
                 rc4 = main(["sanitize", "--text", "halo", "--output", str(out_existing)])
             self.assertEqual(rc4, 1)
             self.assertEqual(out_existing.read_text(encoding="utf-8"), "keep")
+
+    def test_cli_edge_inputs_never_traceback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            txt = Path(tmp) / "sample.txt"
+            txt.write_text("halo", encoding="utf-8")
+
+            cases = [
+                (["sanitize", "--input", str(txt), "--delimiter", ";;"], True),
+                (["sanitize", "--input", str(tmp)], True),
+                (
+                    [
+                        "sanitize",
+                        "--text",
+                        "NIK 3273011508990001",
+                        "--mapping-out",
+                        str(Path(tmp) / "missing_dir" / "map.json"),
+                    ],
+                    True,
+                ),
+            ]
+            for argv, expect_empty_stdout in cases:
+                out_buf = io.StringIO()
+                err_buf = io.StringIO()
+                with redirect_stdout(out_buf), redirect_stderr(err_buf):
+                    rc = main(argv)
+                self.assertEqual(rc, 1)
+                self.assertTrue(err_buf.getvalue().startswith("Error:"))
+                self.assertNotIn("Traceback", err_buf.getvalue())
+                if expect_empty_stdout:
+                    self.assertEqual(out_buf.getvalue(), "")
+
+    def test_cli_csv_duplicate_headers_formula_and_sniffer(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dup_csv = Path(tmp) / "dup.csv"
+            dup_csv.write_text("id,pesan,pesan\n1,a,b\n", encoding="utf-8")
+            err = io.StringIO()
+            with redirect_stderr(err):
+                rc_dup = main(["sanitize", "--input", str(dup_csv)])
+            self.assertEqual(rc_dup, 1)
+            self.assertIn("Duplicate CSV column", err.getvalue())
+
+            # Non-target column formula + leading spaces + negative number + ambiguous header.
+            in_csv = Path(tmp) / "mixed.csv"
+            out_csv = Path(tmp) / "mixed_out.csv"
+            in_csv.write_text(
+                "id;pesan,catatan;rumus_spasi;saldo\n"
+                "1;halo dunia;  =cmd|calc;-5\n"
+                "2;yg ini aman;=SUM(A1);10\n",
+                encoding="utf-8",
+            )
+            rc_ok = main(
+                [
+                    "sanitize",
+                    "--input",
+                    str(in_csv),
+                    "--columns",
+                    "id",
+                    "--output",
+                    str(out_csv),
+                ]
+            )
+            self.assertEqual(rc_ok, 0)
+            with out_csv.open("r", encoding="utf-8", newline="") as fh:
+                rows = list(csv.DictReader(fh, delimiter=";"))
+            self.assertEqual(rows[0]["pesan,catatan"], "halo dunia")
+            self.assertEqual(rows[0]["rumus_spasi"], "'  =cmd|calc")
+            self.assertEqual(rows[0]["saldo"], "-5")
+            self.assertEqual(rows[1]["rumus_spasi"], "'=SUM(A1)")
+
+    @unittest.skipIf(os.name == "nt", "POSIX file mode bits and O_NOFOLLOW")
+    def test_mapping_file_permissions_and_symlink_rejection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            map_path = Path(tmp) / "map.json"
+            rc = main(
+                [
+                    "sanitize",
+                    "--text",
+                    "NIK 3273011508990001",
+                    "--mapping-out",
+                    str(map_path),
+                    "--output",
+                    str(Path(tmp) / "out.txt"),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(stat.S_IMODE(map_path.stat().st_mode), 0o600)
+
+            # Overwriting existing 0644 file with --force must tighten to 0600.
+            os.chmod(map_path, 0o644)
+            rc2 = main(
+                [
+                    "sanitize",
+                    "--text",
+                    "NIK 3273011508990001",
+                    "--mapping-out",
+                    str(map_path),
+                    "--output",
+                    str(Path(tmp) / "out.txt"),
+                    "--force",
+                ]
+            )
+            self.assertEqual(rc2, 0)
+            self.assertEqual(stat.S_IMODE(map_path.stat().st_mode), 0o600)
+
+            # Symlink target must be rejected cleanly.
+            target = Path(tmp) / "real.json"
+            target.write_text("{}", encoding="utf-8")
+            sym = Path(tmp) / "sym.json"
+            sym.symlink_to(target)
+            err = io.StringIO()
+            with redirect_stderr(err):
+                rc3 = main(
+                    [
+                        "sanitize",
+                        "--text",
+                        "NIK 3273011508990001",
+                        "--mapping-out",
+                        str(sym),
+                        "--force",
+                    ]
+                )
+            self.assertEqual(rc3, 1)
+            self.assertTrue(err.getvalue().startswith("Error:"))
 
 
 if __name__ == "__main__":

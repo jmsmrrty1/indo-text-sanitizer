@@ -24,6 +24,7 @@ from .validators import (
 
 # Digit/identifier patterns (applied on zero-width-stripped text)
 _NIK_CONTIGUOUS_RE = re.compile(r"(?<!\d)\d{16}(?!\d)")
+_NIK_17_RE = re.compile(r"(?<!\d)\d{17}(?!\d)")
 _NIK_SEP_RE = re.compile(
     r"(?<!\d)(?:\d{4}[\s.-]\d{4}[\s.-]\d{4}[\s.-]\d{4}"
     r"|\d{6}[\s.-]\d{6}[\s.-]\d{4})(?!\d)"
@@ -38,18 +39,21 @@ _BPJS_RE = re.compile(r"(?<!\d)(?:\d{11}|\d{13})(?!\d)")
 _SIM_RE = re.compile(
     r"(?<!\d)(?:\d{4}[\s.-]?\d{4}[\s.-]?\d{4,6}|\d{12,14})(?!\d)"
 )
-_PASSPORT_RE = re.compile(r"(?<![A-Za-z0-9])[A-Z]{1,2}\s?\d{6,7}(?![A-Za-z0-9])")
+_PASSPORT_RE = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]{1,2}\s?\d{6,7}(?![A-Za-z0-9])")
 
 _EMAIL_RE = re.compile(
     r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"
 )
 _PHONE_MOBILE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:\+62|62|0)[\s.-]*\(?\s*8\d{1,3}\s*\)?"
-    r"(?:[\s.-]*\d){7,10}(?!\d)"
+    r"(?:[\s.-]*\d){7,10}(?:-\d{1,5}|[\s.-]*(?:ext\.?|x)[\s.-]*\d{1,5})?(?!\d)",
+    re.IGNORECASE,
 )
 _PHONE_LANDLINE_RE = re.compile(
     r"(?<![A-Za-z0-9])(?:\(\s*0[2-79]\d{1,2}\s*\)"
-    r"|(?:\+62|62|0)[\s.-]?[2-79]\d{1,2})[\s.-]*\d(?:[\s.-]*\d){5,8}(?!\d)"
+    r"|(?:\+62|62|0)[\s.-]?[2-79]\d{1,2})[\s.-]*\d(?:[\s.-]*\d){5,8}"
+    r"(?:-\d{1,5}|[\s.-]*(?:ext\.?|x)[\s.-]*\d{1,5})?(?!\d)",
+    re.IGNORECASE,
 )
 _PLATE_RE = re.compile(
     r"(?<![A-Za-z0-9])([A-Za-z]{1,2})[\s.]*(\d{1,4})[\s.]*([A-Za-z]{1,3})?"
@@ -71,14 +75,26 @@ _PERSON_CAP_RE = re.compile(
     rf"{_PERSON_LABEL}\s+({_PERSON_CAP_WORD}(?:\s+{_PERSON_CAP_WORD}){{0,5}})"
 )
 _ADDR_TAIL_STOP = (
-    r"(?=[,;\r\n]|$|\s+(?:hp|telp|tlp|email|nik|ktp|npwp|bpjs|kk|rek|"
+    r"(?=[,;\r\n]|$|,?\s+(?:hp|telp|tlp|email|nik|ktp|npwp|bpjs|kk|rek|"
     r"rekening|plat|no\.?\s*(?:hp|telp|rek|nik|ktp|bpjs|kk))\b)"
 )
+_ADDR_SEGMENT = (
+    r"(?:RT\.?\s*\d{1,3}(?:\s*/\s*RW\.?\s*\d{1,3})?|RW\.?\s*\d{1,3}"
+    r"|(?:Kelurahan|Kel\.|Kecamatan|Kec\.|Kota|Kabupaten|Kab\.|Provinsi)\s+[^,;\r\n]+?"
+    r"|(?-i:[A-Z])[A-Za-z.-]+(?:\s+(?-i:[A-Z])[A-Za-z.-]+){0,2}(?:\s+\d{5})?"
+    r"|\d{5})"
+)
+_ADDR_CONT = rf"(?:,\s*{_ADDR_SEGMENT})*"
+_ADDR_CONT_LABELED = (
+    rf"(?:,\s*(?:{_ADDR_SEGMENT}"
+    r"|(?-i:[a-z])[a-z.-]+(?:\s+(?-i:[a-z])[a-z.-]+)?(?:\s+\d{5})?))*"
+)
 _ADDRESS_PREFIX_RE = re.compile(
-    rf"(?:\b[Jj][Ll]\.?\s+[^\r\n,;]+?|\b[Jj]alan\s+[A-Z][^\r\n,;]*?){_ADDR_TAIL_STOP}"
+    rf"(?:\b[Jj][Ll]\.?\s+[^\r\n,;]+?|\b[Jj]alan\s+[A-Z][^\r\n,;]*?)"
+    rf"{_ADDR_CONT}{_ADDR_TAIL_STOP}"
 )
 _ADDRESS_LABELED_RE = re.compile(
-    rf"\bAlamat(?:\s+Lengkap)?\s*:\s*([^\r\n;]+?){_ADDR_TAIL_STOP}",
+    rf"\bAlamat(?:\s+Lengkap)?\s*:\s*([^\r\n,;]+?{_ADDR_CONT_LABELED}){_ADDR_TAIL_STOP}",
     re.IGNORECASE,
 )
 
@@ -267,20 +283,33 @@ class Redactor:
             for pattern, allow_sep in ((_NIK_CONTIGUOUS_RE, False), (_NIK_SEP_RE, True)):
                 for m in pattern.finditer(cleaned):
                     if is_valid_nik(m.group(), allow_separators=allow_sep):
-                        ctx = has_context_keyword(cleaned, m.start(), m.end(), _NIK_CONTEXT)
+                        ctx = has_context_keyword(
+                            cleaned, m.start(), m.end(), _NIK_CONTEXT, same_clause=True
+                        )
                         prio = 115 if ctx else 100
                         self._add_span(
                             candidates, orig_text, index_map,
                             m.start(), m.end(), EntityType.NIK, prio,
                         )
-
-        if EntityType.KK in self.enabled_entities:
-            for m in _NIK_CONTIGUOUS_RE.finditer(cleaned):
-                if has_context_keyword(cleaned, m.start(), m.end(), _KK_CONTEXT):
+            for m in _NIK_17_RE.finditer(cleaned):
+                if has_context_keyword(
+                    cleaned, m.start(), m.end(), _NIK_CONTEXT, same_clause=True
+                ):
                     self._add_span(
                         candidates, orig_text, index_map,
-                        m.start(), m.end(), EntityType.KK, 120,
+                        m.start(), m.end(), EntityType.NIK, 110,
                     )
+
+        if EntityType.KK in self.enabled_entities:
+            for pattern in (_NIK_CONTIGUOUS_RE, _NIK_17_RE):
+                for m in pattern.finditer(cleaned):
+                    if has_context_keyword(
+                        cleaned, m.start(), m.end(), _KK_CONTEXT, same_clause=True
+                    ):
+                        self._add_span(
+                            candidates, orig_text, index_map,
+                            m.start(), m.end(), EntityType.KK, 120,
+                        )
 
         if EntityType.NPWP in self.enabled_entities:
             for m in _NPWP_FORMATTED_RE.finditer(cleaned):
@@ -290,7 +319,9 @@ class Redactor:
                         m.start(), m.end(), EntityType.NPWP, 105,
                     )
             for m in _NPWP_RAW_RE.finditer(cleaned):
-                if has_context_keyword(cleaned, m.start(), m.end(), _NPWP_CONTEXT):
+                if has_context_keyword(
+                    cleaned, m.start(), m.end(), _NPWP_CONTEXT, same_clause=True
+                ):
                     if is_valid_npwp(m.group()):
                         self._add_span(
                             candidates, orig_text, index_map,
@@ -299,7 +330,9 @@ class Redactor:
 
         if EntityType.BANK_CARD in self.enabled_entities:
             for m in _BANK_CARD_RE.finditer(cleaned):
-                ctx = has_context_keyword(cleaned, m.start(), m.end(), _CARD_CONTEXT)
+                ctx = has_context_keyword(
+                    cleaned, m.start(), m.end(), _CARD_CONTEXT, same_clause=True
+                )
                 if is_valid_luhn(m.group(), require_iin=not ctx):
                     prio = 120 if ctx else 95
                     self._add_span(
@@ -311,7 +344,9 @@ class Redactor:
             for m in _BANK_ACCOUNT_RE.finditer(cleaned):
                 num_digits = len(digits_only(m.group()))
                 if 9 <= num_digits <= 16:
-                    if has_context_keyword(cleaned, m.start(), m.end(), _BANK_ACCT_CONTEXT):
+                    if has_context_keyword(
+                        cleaned, m.start(), m.end(), _BANK_ACCT_CONTEXT, same_clause=True
+                    ):
                         self._add_span(
                             candidates, orig_text, index_map,
                             m.start(), m.end(), EntityType.BANK_ACCOUNT, 110,
@@ -319,7 +354,9 @@ class Redactor:
 
         if EntityType.BPJS in self.enabled_entities:
             for m in _BPJS_RE.finditer(cleaned):
-                if has_context_keyword(cleaned, m.start(), m.end(), _BPJS_CONTEXT):
+                if has_context_keyword(
+                    cleaned, m.start(), m.end(), _BPJS_CONTEXT, same_clause=True
+                ):
                     self._add_span(
                         candidates, orig_text, index_map,
                         m.start(), m.end(), EntityType.BPJS, 115,
@@ -329,7 +366,9 @@ class Redactor:
             for m in _SIM_RE.finditer(cleaned):
                 num_digits = len(digits_only(m.group()))
                 if 12 <= num_digits <= 14:
-                    if has_context_keyword(cleaned, m.start(), m.end(), _SIM_CONTEXT):
+                    if has_context_keyword(
+                        cleaned, m.start(), m.end(), _SIM_CONTEXT, same_clause=True
+                    ):
                         self._add_span(
                             candidates, orig_text, index_map,
                             m.start(), m.end(), EntityType.SIM, 112,
@@ -337,7 +376,9 @@ class Redactor:
 
         if EntityType.PASSPORT in self.enabled_entities:
             for m in _PASSPORT_RE.finditer(cleaned):
-                if has_context_keyword(cleaned, m.start(), m.end(), _PASSPORT_CONTEXT):
+                if has_context_keyword(
+                    cleaned, m.start(), m.end(), _PASSPORT_CONTEXT, same_clause=True
+                ):
                     self._add_span(
                         candidates, orig_text, index_map,
                         m.start(), m.end(), EntityType.PASSPORT, 112,
@@ -371,7 +412,8 @@ class Redactor:
             for m in _PLATE_RE.finditer(cleaned):
                 prefix, num_part, suffix = m.group(1), m.group(2), m.group(3) or ""
                 ctx = has_context_keyword(
-                    cleaned, m.start(), m.end(), _PLATE_CONTEXT, same_clause=True
+                    cleaned, m.start(), m.end(), _PLATE_CONTEXT,
+                    same_clause=True, split_commas=True,
                 )
                 # Without spaces/dots, require uppercase or explicit plate context.
                 has_sep = (" " in m.group()) or ("." in m.group())

@@ -2,7 +2,7 @@
 
 **Offline-first deterministic Indonesian PII pre-filter & informal text normalizer** — zero external runtime dependencies, built in pure Python standard library.
 
-> **Scope & Limitations (Important):** `indo-text-sanitizer` is a **first-layer deterministic pre-filter**, **not** a standalone guarantee of UU PDP compliance or zero-leak LLM gating. Unlabeled free-form person names, unstructured street addresses, and domain-specific IDs without explicit labels still require an ML/NER model and/or human review.
+> **Scope & Limitations (Important):** `indo-text-sanitizer` is a **first-layer deterministic pre-filter**, **not** a standalone guarantee of UU PDP compliance or zero-leak LLM gating. Unlabeled free-form person names, unstructured street addresses, unspaced lowercase plates without context (`b1234abc`), space-separated single-digit phones, and regency/district (`kabupaten`/`kecamatan`) code tables (`01..99` range checked only) still require an ML/NER model, Kemendagri lookup dataset, and/or human review.
 
 ## Problem Statement
 
@@ -85,7 +85,7 @@ indo-sanitize sanitize --input chats.csv --output clean.csv --mapping-out map.js
 indo-sanitize restore --input clean.csv --mapping map.json --output restored.csv
 ```
 
-> **Security Note:** Never commit `map*.json` files to version control (already listed in `.gitignore`). `SanitizeResult` and `Span` implement redacted `__repr__` outputs so accidental logging does not print raw PII.
+> **Security & Platform Note:** Never commit `map*.json` files to version control (already listed in `.gitignore`). On POSIX systems, mapping files are created with `0600` permissions via `os.open` (`O_NOFOLLOW`); on Windows, POSIX file mode bits and `O_NOFOLLOW` are unavailable and permission enforcement is best-effort. `SanitizeResult` and `Span` implement redacted `__repr__` outputs, though `Span.text` and `mapping` still hold raw PII in memory for restoration. In CI, `pip==26.3.1`, `pytest==8.4.2`, and `ruff==0.9.10` are pinned; PEP 517 build isolation still resolves `setuptools` dynamically at install time.
 
 ## Development & Testing
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "indo-text-sanitizer"
-version = "0.2.0"
+version = "0.2.1"
 description = "Offline-first deterministic Indonesian PII pre-filter and informal text normalizer."
 readme = "README.md"
 requires-python = ">=3.10"
@@ -29,8 +29,8 @@ dependencies = []
 
 [project.optional-dependencies]
 dev = [
-  "pytest>=8.0,<9.0",
-  "ruff>=0.6,<0.10",
+  "pytest==8.4.2",
+  "ruff==0.9.10",
 ]
 
 [project.scripts]

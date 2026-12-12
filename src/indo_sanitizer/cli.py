@@ -95,18 +95,34 @@ def _err(msg: str) -> int:
     return 1
 
 
-def _check_overwrite(path: Path | None, force: bool) -> str | None:
-    if path is not None and path.exists() and not force:
+def _check_target_path(path: Path | None, force: bool) -> str | None:
+    if path is None:
+        return None
+    if not path.parent.exists():
+        return f"parent directory does not exist: {path.parent}"
+    if path.is_dir():
+        return f"target path is a directory: {path}"
+    if path.exists() and not force:
         return f"output file already exists: {path} (pass --force to overwrite)"
     return None
 
 
 def _write_secure_json(path: Path, payload: dict[str, str]) -> None:
-    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    """Write JSON directly with 0600 permissions, refusing symlinks where supported."""
+    data = json.dumps(payload, ensure_ascii=False, indent=2).encode()
+    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(path, flags, stat.S_IRUSR | stat.S_IWUSR)
     try:
-        os.chmod(path, stat.S_IRUSR | stat.S_IWUSR)
-    except OSError:
-        pass
+        if hasattr(os, "fchmod"):
+            os.fchmod(fd, stat.S_IRUSR | stat.S_IWUSR)
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(data)
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _write_text_output(content: str, output: Path | None) -> None:
@@ -117,14 +133,22 @@ def _write_text_output(content: str, output: Path | None) -> None:
 
 
 def _escape_csv_formula(value: str) -> str:
-    if _NEGATIVE_NUMBER_RE.match(value):
+    stripped = value.lstrip(" \t")
+    if _NEGATIVE_NUMBER_RE.match(stripped):
         return value
-    if value.startswith(_FORMULA_PREFIXES):
+    if stripped.startswith(_FORMULA_PREFIXES):
         return "'" + value
     return value
 
 
 def _detect_delimiter(sample_text: str) -> str:
+    sample = "\n".join(sample_text.splitlines()[:10])
+    if sample:
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=",;\t|")
+            return dialect.delimiter
+        except csv.Error:
+            pass
     first_line = sample_text.splitlines()[0] if sample_text else ""
     if ";" in first_line and "," not in first_line:
         return ";"
@@ -140,10 +164,23 @@ def _parse_csv_rows(
     delimiter: str,
 ) -> tuple[list[str], list[dict[str, str]]]:
     lines = raw_csv.splitlines(keepends=True)
-    reader = csv.DictReader(lines, delimiter=delimiter)
-    if not reader.fieldnames:
+    if not lines:
         raise ValueError("CSV file has no header row.")
-    fieldnames = list(reader.fieldnames)
+    header_reader = csv.reader(lines[:1], delimiter=delimiter)
+    fieldnames = next(header_reader, [])
+    if not fieldnames:
+        raise ValueError("CSV file has no header row.")
+    if len(set(fieldnames)) != len(fieldnames):
+        seen: set[str] = set()
+        dups: list[str] = []
+        for name in fieldnames:
+            if name in seen and name not in dups:
+                dups.append(name)
+            seen.add(name)
+        raise ValueError(f"Duplicate CSV column(s): {', '.join(dups)}")
+
+    reader = csv.DictReader(lines, fieldnames=fieldnames, delimiter=delimiter)
+    next(reader)  # consume header row already parsed above
     rows: list[dict[str, str]] = []
     for row_num, row in enumerate(reader, start=2):
         if None in row:
@@ -160,15 +197,20 @@ def _handle_sanitize(args: argparse.Namespace) -> int:
     redact = not args.no_redact
     normalize = not args.no_normalize
 
+    if args.delimiter is not None and len(args.delimiter) != 1:
+        return _err("--delimiter must be a single character.")
+
     if args.mapping_out is not None and (not redact or mode != RedactionMode.PLACEHOLDER):
         return _err(
             "--mapping-out is only supported when redaction is enabled in 'placeholder' mode."
         )
 
     for target_path in (args.output, args.mapping_out):
-        err_msg = _check_overwrite(target_path, args.force)
+        err_msg = _check_target_path(target_path, args.force)
         if err_msg:
             return _err(err_msg)
+    if args.mapping_out is not None and args.mapping_out.is_symlink():
+        return _err(f"refusing to write mapping to symlink: {args.mapping_out}")
 
     hmac_key: str | None = None
     if redact and mode == RedactionMode.HASH:
@@ -185,22 +227,24 @@ def _handle_sanitize(args: argparse.Namespace) -> int:
 
     if args.text is not None:
         result = sanitizer.sanitize(args.text, redact=redact, normalize=normalize, mode=mode)
-        _write_text_output(result.text, args.output)
         if args.mapping_out:
             _write_secure_json(args.mapping_out, result.mapping)
+        _write_text_output(result.text, args.output)
         return 0
 
     if args.input == "-":
         raw_text = sys.stdin.read()
         result = sanitizer.sanitize(raw_text, redact=redact, normalize=normalize, mode=mode)
-        _write_text_output(result.text, args.output)
         if args.mapping_out:
             _write_secure_json(args.mapping_out, result.mapping)
+        _write_text_output(result.text, args.output)
         return 0
 
     input_path = Path(args.input)
     if not input_path.exists():
         return _err(f"input file not found: {input_path}")
+    if input_path.is_dir():
+        return _err(f"input path is a directory: {input_path}")
 
     try:
         raw_content = _read_utf8_text(input_path)
@@ -239,12 +283,15 @@ def _handle_sanitize(args: argparse.Namespace) -> int:
                     shared_counters=shared_counters,
                     shared_canonical_map=shared_canonical_map,
                 )
-                cell_value = res.text
-                if not args.allow_formulas:
-                    cell_value = _escape_csv_formula(cell_value)
-                row[col] = cell_value
+                row[col] = res.text
                 for k, v in res.mapping.items():
                     combined_mapping.setdefault(k, v)
+            if not args.allow_formulas:
+                for col in fieldnames:
+                    row[col] = _escape_csv_formula(row[col])
+
+        if args.mapping_out:
+            _write_secure_json(args.mapping_out, combined_mapping)
 
         if args.output is not None:
             with args.output.open("w", encoding="utf-8", newline="") as fh:
@@ -255,21 +302,20 @@ def _handle_sanitize(args: argparse.Namespace) -> int:
             writer = csv.DictWriter(sys.stdout, fieldnames=fieldnames, delimiter=delimiter)
             writer.writeheader()
             writer.writerows(rows)
-
-        if args.mapping_out:
-            _write_secure_json(args.mapping_out, combined_mapping)
         return 0
 
     result = sanitizer.sanitize(raw_content, redact=redact, normalize=normalize, mode=mode)
-    _write_text_output(result.text, args.output)
     if args.mapping_out:
         _write_secure_json(args.mapping_out, result.mapping)
+    _write_text_output(result.text, args.output)
     return 0
 
 
 def _load_mapping(path: Path) -> dict[str, str]:
     if not path.exists():
         raise FileNotFoundError(f"mapping file not found: {path}")
+    if path.is_dir():
+        raise ValueError(f"mapping path is a directory: {path}")
     data = json.loads(path.read_text(encoding="utf-8-sig"))
     if not isinstance(data, dict):
         raise ValueError("mapping JSON must be an object mapping placeholder -> original.")
@@ -280,7 +326,7 @@ def _load_mapping(path: Path) -> dict[str, str]:
 
 
 def _handle_restore(args: argparse.Namespace) -> int:
-    err_msg = _check_overwrite(args.output, args.force)
+    err_msg = _check_target_path(args.output, args.force)
     if err_msg:
         return _err(err_msg)
 
@@ -302,6 +348,8 @@ def _handle_restore(args: argparse.Namespace) -> int:
     input_path = Path(args.input)
     if not input_path.exists():
         return _err(f"input file not found: {input_path}")
+    if input_path.is_dir():
+        return _err(f"input path is a directory: {input_path}")
 
     try:
         raw_content = _read_utf8_text(input_path)
@@ -316,10 +364,13 @@ def _handle_restore(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
-    if args.command == "sanitize":
-        return _handle_sanitize(args)
-    if args.command == "restore":
-        return _handle_restore(args)
+    try:
+        if args.command == "sanitize":
+            return _handle_sanitize(args)
+        if args.command == "restore":
+            return _handle_restore(args)
+    except (OSError, csv.Error) as exc:
+        return _err(str(exc))
     return 1
 
 
