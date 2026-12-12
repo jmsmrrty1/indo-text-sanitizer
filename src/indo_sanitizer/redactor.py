@@ -301,14 +301,15 @@ class Redactor:
                     )
 
         if EntityType.KK in self.enabled_entities:
-            for m in _NIK_CONTIGUOUS_RE.finditer(cleaned):
-                if has_context_keyword(
-                    cleaned, m.start(), m.end(), _KK_CONTEXT, same_clause=True
-                ):
-                    self._add_span(
-                        candidates, orig_text, index_map,
-                        m.start(), m.end(), EntityType.KK, 120,
-                    )
+            for pattern in (_NIK_CONTIGUOUS_RE, _NIK_17_RE):
+                for m in pattern.finditer(cleaned):
+                    if has_context_keyword(
+                        cleaned, m.start(), m.end(), _KK_CONTEXT, same_clause=True
+                    ):
+                        self._add_span(
+                            candidates, orig_text, index_map,
+                            m.start(), m.end(), EntityType.KK, 120,
+                        )
 
         if EntityType.NPWP in self.enabled_entities:
             for m in _NPWP_FORMATTED_RE.finditer(cleaned):

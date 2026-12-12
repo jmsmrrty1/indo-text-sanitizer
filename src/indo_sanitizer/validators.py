@@ -41,7 +41,8 @@ VALID_PLATE_PREFIXES = frozenset(
 
 _EMAIL_LABEL_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
 _CLAUSE_BOUNDARY_RE = re.compile(r"(?:;+|\.\s+(?=[A-Z0-9]))")
-_PHONE_EXT_RE = re.compile(r"(?:\s*(?:ext\.?|x)\s*\d{1,5}|-\d{1,5})$", re.IGNORECASE)
+_PHONE_WORD_EXT_RE = re.compile(r"[\s.-]*(?:ext\.?|x)[\s.-]*\d{1,5}$", re.IGNORECASE)
+_PHONE_HYPHEN_EXT_RE = re.compile(r"-\d{1,5}$")
 
 
 def is_ascii_digits(value: str) -> bool:
@@ -196,11 +197,12 @@ def is_valid_phone(value: str) -> bool:
     """Validate Indonesian mobile (08[1-9]...) or landline (0[2-7,9]...) numbers."""
     if not value:
         return False
-    # Allow optional trailing extension (e.g. -1234 or ext 123) when base exceeds max length.
-    base_value = value
-    ext_stripped = _PHONE_EXT_RE.sub("", value)
-    if ext_stripped != value and len(digits_only(value)) > 13:
-        base_value = ext_stripped
+    # Always strip word extensions (ext/x); strip trailing -NNNN only when over max length.
+    base_value = _PHONE_WORD_EXT_RE.sub("", value)
+    if len(digits_only(base_value)) > 13:
+        hyphen_stripped = _PHONE_HYPHEN_EXT_RE.sub("", base_value)
+        if hyphen_stripped != base_value:
+            base_value = hyphen_stripped
 
     if not all(ch in _ASCII_DIGITS or ch in "+() -." for ch in base_value):
         return False

@@ -231,15 +231,27 @@ class TestRedactor(unittest.TestCase):
             [(s.entity_type, s.text) for s in self.redactor.detect("NIK 32730115089900019")],
             [(EntityType.NIK, "32730115089900019")],
         )
+        self.assertEqual(
+            [(s.entity_type, s.text) for s in self.redactor.detect("No KK 32730115089900022")],
+            [(EntityType.KK, "32730115089900022")],
+        )
         self.assertEqual(self.redactor.detect("Nomor resi 32730115089900019"), [])
         self.assertEqual(
             [(s.entity_type, s.text) for s in self.redactor.detect("paspor x123456")],
             [(EntityType.PASSPORT, "x123456")],
         )
-        self.assertEqual(
-            [(s.entity_type, s.text) for s in self.redactor.detect("HP 0812-3456-7890-1234")],
-            [(EntityType.PHONE, "0812-3456-7890-1234")],
-        )
+        for text, expected in (
+            ("HP 0812-3456-7890-1234", [(EntityType.PHONE, "0812-3456-7890-1234")]),
+            ("telp 021-5550199 ext 42", [(EntityType.PHONE, "021-5550199 ext 42")]),
+            ("hubungi 08123456789 ext 12", [(EntityType.PHONE, "08123456789 ext 12")]),
+            ("telp (021) 5550199 ext. 42", [(EntityType.PHONE, "(021) 5550199 ext. 42")]),
+            ("0812 ext 123", []),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(
+                    [(s.entity_type, s.text) for s in self.redactor.detect(text)],
+                    expected,
+                )
 
 
 if __name__ == "__main__":
